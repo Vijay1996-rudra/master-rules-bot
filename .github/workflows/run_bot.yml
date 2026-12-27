@@ -24,7 +24,7 @@ jobs:
 
       - name: Install required libraries
         run: |
-          pip install mStock-TradingApi-B pandas numpy pyotp
+          pip install mStock-TradingApi-B pandas numpy pyotp requests
 
       - name: Run Master Rules 5.0 Bot
         env:
@@ -32,6 +32,8 @@ jobs:
           MSTOCK_USER_ID: ${{ secrets.MSTOCK_USER_ID }}
           MSTOCK_PASSWORD: ${{ secrets.MSTOCK_PASSWORD }}
           MSTOCK_TOTP_SECRET: ${{ secrets.MSTOCK_TOTP_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python bot.py
 
@@ -42,4 +44,5 @@ jobs:
           git config --local user.name "MasterRulesBot"
           git add paper_trades_log.csv || true
           git commit -m "Update paper trade log" || true
-          git push || true
+          git push
+          || true
