@@ -2,24 +2,28 @@ import os
 import csv
 import time
 import pyotp
+import requests
 import pandas as pd
 from datetime import datetime, time as dtime, timezone, timedelta
 from tradingapi_b.mconnect import MConnectB
 
 # ==============================================================================
-# 1. CONFIGURATION & STRICT MASTER RULES 5.0 (PAPER TRADE MODE)
+# 1. CONFIGURATION & STRICT MASTER RULES 5.0 (PAPER TRADE + TELEGRAM ALERT)
 # ==============================================================================
-PAPER_TRADE = True          # 1 મહિના માટે True રાખવું (અસલી ઓર્ડર નહીં જાય, CSV માં રેકોર્ડ થશે)
+PAPER_TRADE = True
 API_KEY = os.environ.get("MSTOCK_API_KEY")
 USER_ID = os.environ.get("MSTOCK_USER_ID")
 PASSWORD = os.environ.get("MSTOCK_PASSWORD")
 TOTP_SECRET = os.environ.get("MSTOCK_TOTP_SECRET")
 
-CAPITAL = 50000.0           # કુલ રોકડ મૂડી ₹50,000
-MAX_EXPOSURE = 225000.0     # 5x માર્જિન મુજબ મહત્તમ લિમિટ (બફર સાથે)
-CHART_RISK_RPT = 225.0      # દરેક ટ્રેડમાં ચાર્ટ રિસ્ક ₹225 (નેટ ~₹250)
-MAX_TRADES_PER_DAY = 2      # દિવસના મહત્તમ 2 ટ્રેડ (RPD = ₹500)
-SL_GAP_PERCENT = 0.001      # દર ₹100 ના ભાવે ₹0.10 (0.10%) નો ગેપ
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+
+CAPITAL = 50000.0
+MAX_EXPOSURE = 225000.0
+CHART_RISK_RPT = 225.0
+MAX_TRADES_PER_DAY = 2
+SL_GAP_PERCENT = 0.001
 
 IST = timezone(timedelta(hours=5, minutes=30))
 LOG_FILE = "paper_trades_log.csv"
@@ -44,6 +48,15 @@ mconnect = MConnectB()
 def ist_now():
     return datetime.now(IST)
 
+def send_telegram(msg):
+    if not TG_TOKEN or not TG_CHAT_ID:
+        return
+    try:
+        url = f"https://telegram.org{TG_TOKEN}/sendMessage"
+        requests.post(url, json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=10)
+    except Exception as e:
+        print(f"Telegram Error: {e}")
+
 def parse_response(resp):
     return resp.json() if hasattr(resp, 'json') else resp
 
@@ -53,7 +66,6 @@ def login_mstock():
     login_resp = parse_response(login_raw)
     
     data = login_resp.get('data') or {}
-    # m.Stock Type B મુજબ refreshToken / ugid / request_token મેળવવું
     req_token = (
         data.get('refreshToken') or 
         data.get('request_token') or 
@@ -62,11 +74,13 @@ def login_mstock():
     )
     
     if not req_token:
-        raise Exception(f"Token not found in login response keys: {list(data.keys())} | Full: {login_resp}")
+        raise Exception(f"Token not found in login response: {login_resp}")
         
     gen_raw = mconnect.generate_session(API_KEY, req_token, totp)
     gen_resp = parse_response(gen_raw)
-    print(f"[{ist_now().strftime('%H:%M:%S')}] m.Stock API Login સફળ! Status: {gen_resp.get('status', 'OK')} | Paper Trade: {PAPER_TRADE}")
+    status = gen_resp.get('status', 'OK')
+    print(f"[{ist_now().strftime('%H:%M:%S')}] m.Stock API Login સફળ! Status: {status}")
+    send_telegram(f"🤖 <b>Master Rules 5.0 Bot ચાલુ થયો!</b>\n⏰ સમય: {ist_now().strftime('%H:%M:%S')} IST\n📊 મોડ: Paper Trade (₹225 Risk)")
 
 def get_5min_candles(token):
     today = ist_now().strftime("%Y-%m-%d")
@@ -103,7 +117,7 @@ def analyze_stock(df):
     day_high = closed_df['high'].max()
     lowest_vol_today = closed_df['volume'].min()
     
-    # DOWNFALL (SELL) SETUP — Ultra-Strict Filter (Open ≈ High + Below PDL + Below 10 EMA)
+    # DOWNFALL (SELL) SETUP — Ultra-Strict Filter
     if (day_open >= day_high * 0.998) and (last_c['close'] < pdl) and (last_c['close'] < last_c['ema10']):
         if (last_c['close'] > last_c['open']) and (last_c['volume'] == lowest_vol_today):
             return {"side": "SELL", "setup": "Strategy A (Lowest Vol)", "trigger": round(last_c['low'] - 0.05, 2), "sl": round(last_c['high'] + 0.05, 2)}
@@ -111,7 +125,7 @@ def analyze_stock(df):
             if (last_c['high'] <= prev_c['high']) and (last_c['low'] >= prev_c['low']):
                 return {"side": "SELL", "setup": "Strategy B (Inside Bar)", "trigger": round(prev_c['low'] - 0.05, 2), "sl": round(last_c['high'] + 0.05, 2)}
 
-    # UPWARD (BUY) SETUP — Above PDH + Above 10 EMA
+    # UPWARD (BUY) SETUP
     if (last_c['close'] > pdh) and (last_c['close'] > last_c['ema10']):
         if (last_c['close'] < last_c['open']) and (last_c['volume'] == lowest_vol_today):
             return {"side": "BUY", "setup": "Strategy A (Lowest Vol)", "trigger": round(last_c['high'] + 0.05, 2), "sl": round(last_c['low'] - 0.05, 2)}
@@ -146,17 +160,33 @@ def calculate_order_params(signal):
 
 def log_paper_trade(symbol, signal, params):
     file_exists = os.path.isfile(LOG_FILE)
+    now_str = ist_now().strftime("%H:%M:%S")
     with open(LOG_FILE, mode='a', newline='') as f:
         writer = csv.writer(f)
         if not file_exists:
             writer.writerow(["Date", "Time_IST", "Symbol", "Side", "Setup", "Qty", "Trigger", "Limit", "SL", "1:2_Target", "Chart_Risk"])
         writer.writerow([
-            ist_now().strftime("%Y-%m-%d"), ist_now().strftime("%H:%M:%S"),
+            ist_now().strftime("%Y-%m-%d"), now_str,
             symbol, signal['side'], signal['setup'],
             params['qty'], params['trigger'], params['limit'],
             params['sl'], params['target_1_2'], params['risk_rs']
         ])
-    print(f"✅ [PAPER TRADE] {symbol} | {signal['side']} | Qty: {params['qty']} | Trigger: {params['trigger']} | SL: {params['sl']} | 1:2 Target: {params['target_1_2']}")
+    
+    alert_text = (
+        f"🚨 <b>NEW PAPER TRADE ALERT!</b>\n\n"
+        f"📌 <b>Stock:</b> {symbol}\n"
+        f"📈 <b>Action:</b> {signal['side']}\n"
+        f"🛠 <b>Setup:</b> {signal['setup']}\n"
+        f"📦 <b>Qty:</b> {params['qty']}\n"
+        f"🎯 <b>Trigger:</b> ₹{params['trigger']}\n"
+        f"🏷 <b>Limit:</b> ₹{params['limit']}\n"
+        f"🛑 <b>SL:</b> ₹{params['sl']}\n"
+        f"💰 <b>1:2 Target:</b> ₹{params['target_1_2']}\n"
+        f"⚠️ <b>Chart Risk:</b> ₹{params['risk_rs']}\n"
+        f"⏰ <b>Time:</b> {now_str} IST"
+    )
+    print(alert_text)
+    send_telegram(alert_text)
 
 def run_bot():
     login_mstock()
@@ -167,6 +197,7 @@ def run_bot():
         now = ist_now().time()
         if now >= dtime(14, 30):
             print("02:30 PM IST કટ-ઓફ સમય પૂરો. આજના માટે બોટ બંધ થાય છે.")
+            send_telegram(f"🛑 <b>Master Rules 5.0 Bot બંધ થયો</b>\n⏰ સમય: 02:30 PM IST\n📊 આજના કુલ Paper Trades: {trades_taken_today}")
             break
             
         if now >= dtime(9, 30) and trades_taken_today < MAX_TRADES_PER_DAY:
@@ -192,3 +223,4 @@ def run_bot():
 
 if __name__ == "__main__":
     run_bot()
+    
