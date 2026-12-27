@@ -7,9 +7,6 @@ import pandas as pd
 from datetime import datetime, time as dtime, timezone, timedelta
 from tradingapi_b.mconnect import MConnectB
 
-# ==============================================================================
-# 1. CONFIGURATION & STRICT MASTER RULES 5.0 (PAPER TRADE + TELEGRAM ALERT)
-# ==============================================================================
 PAPER_TRADE = True
 API_KEY = os.environ.get("MSTOCK_API_KEY")
 USER_ID = os.environ.get("MSTOCK_USER_ID")
