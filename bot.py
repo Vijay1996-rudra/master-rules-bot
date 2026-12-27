@@ -54,6 +54,7 @@ def send_telegram(msg):
     except Exception as e:
         print(f"Telegram Error: {e}")
 
+
 def parse_response(resp):
     return resp.json() if hasattr(resp, 'json') else resp
 
