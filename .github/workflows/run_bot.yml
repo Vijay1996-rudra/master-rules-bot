@@ -40,9 +40,11 @@ jobs:
       - name: Save Paper Trade Log to GitHub
         if: always()
         run: |
-          git config --local user.email "bot@github.com"
-          git config --local user.name "MasterRulesBot"
-          git add paper_trades_log.csv || true
-          git commit -m "Update paper trade log" || true
-          git push
-          || true
+          if [ -f paper_trades_log.csv ]; then
+            git config --local user.email "bot@github.com"
+            git config --local user.name "MasterRulesBot"
+            git add paper_trades_log.csv
+            git commit -m "Update paper trade log" || echo "No changes"
+            git push
+     
+          fi
