@@ -2,9 +2,8 @@ name: Auto Paper Trade Bot (Master Rules 5.0)
 
 on:
   schedule:
-    # સોમવાર થી શુક્રવાર સવારે 09:28 AM IST (03:58 UTC) પર ઓટોમેટિક ચાલુ થશે
     - cron: '58 3 * * 1-5'
-  workflow_dispatch: # ગમે ત્યારે મેન્યુઅલ ટેસ્ટ કરવા માટે બટન
+  workflow_dispatch:
 
 permissions:
   contents: write
