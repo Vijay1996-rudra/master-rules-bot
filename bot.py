@@ -47,13 +47,15 @@ def ist_now():
 
 def send_telegram(msg):
     if not TG_TOKEN or not TG_CHAT_ID:
+        print("Telegram Token or Chat ID missing!")
         return
     try:
-        url = f"https://telegram.org{TG_TOKEN}/sendMessage"
-        requests.post(url, json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=10)
+        base = "https://" + "api.telegram.org" + "/bot"
+        url = f"{base}{TG_TOKEN}/sendMessage"
+        r = requests.post(url, json={"chat_id": str(TG_CHAT_ID).strip(), "text": msg, "parse_mode": "HTML"}, timeout=10)
+        print("Telegram API Status:", r.status_code, r.text)
     except Exception as e:
         print(f"Telegram Error: {e}")
-
 
 def parse_response(resp):
     return resp.json() if hasattr(resp, 'json') else resp
@@ -221,4 +223,3 @@ def run_bot():
 
 if __name__ == "__main__":
     run_bot()
-    
