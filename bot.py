@@ -24,7 +24,6 @@ SL_GAP_PERCENT = 0.001      # દર ₹100 ના ભાવે ₹0.10 (0.10%) 
 IST = timezone(timedelta(hours=5, minutes=30))
 LOG_FILE = "paper_trades_log.csv"
 
-# Top Liquid F&O સ્ટોક્સનું લિસ્ટ
 WATCHLIST = [
     {"symbol": "RELIANCE-EQ", "token": "2885"},
     {"symbol": "INFY-EQ", "token": "1594"},
@@ -53,10 +52,18 @@ def login_mstock():
     login_raw = mconnect.login(USER_ID, PASSWORD)
     login_resp = parse_response(login_raw)
     
-    if 'data' not in login_resp or not login_resp['data']:
-        raise Exception(f"Login Failed: {login_resp}")
+    data = login_resp.get('data') or {}
+    # m.Stock Type B મુજબ refreshToken / ugid / request_token મેળવવું
+    req_token = (
+        data.get('refreshToken') or 
+        data.get('request_token') or 
+        data.get('ugid') or 
+        data.get('jwtToken')
+    )
+    
+    if not req_token:
+        raise Exception(f"Token not found in login response keys: {list(data.keys())} | Full: {login_resp}")
         
-    req_token = login_resp['data']['request_token']
     gen_raw = mconnect.generate_session(API_KEY, req_token, totp)
     gen_resp = parse_response(gen_raw)
     print(f"[{ist_now().strftime('%H:%M:%S')}] m.Stock API Login સફળ! Status: {gen_resp.get('status', 'OK')} | Paper Trade: {PAPER_TRADE}")
@@ -88,7 +95,6 @@ def analyze_stock(df):
     if len(today_df) < 5:
         return None
     
-    # ફક્ત પૂરી (Close) થયેલી કેન્ડલ્સ લેવી
     closed_df = today_df.iloc[:-1].copy()
     last_c = closed_df.iloc[-1]
     prev_c = closed_df.iloc[-2]
