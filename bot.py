@@ -45,17 +45,27 @@ mconnect = MConnectB()
 def ist_now():
     return datetime.now(IST)
 
+def parse_response(resp):
+    return resp.json() if hasattr(resp, 'json') else resp
+
 def login_mstock():
     totp = pyotp.TOTP(TOTP_SECRET).now()
-    login_resp = mconnect.login(USER_ID, PASSWORD)
+    login_raw = mconnect.login(USER_ID, PASSWORD)
+    login_resp = parse_response(login_raw)
+    
+    if 'data' not in login_resp or not login_resp['data']:
+        raise Exception(f"Login Failed: {login_resp}")
+        
     req_token = login_resp['data']['request_token']
-    mconnect.generate_session(API_KEY, req_token, totp)
-    print(f"[{ist_now().strftime('%H:%M:%S')}] m.Stock API Login સફળ! Paper Trade Mode: {PAPER_TRADE}")
+    gen_raw = mconnect.generate_session(API_KEY, req_token, totp)
+    gen_resp = parse_response(gen_raw)
+    print(f"[{ist_now().strftime('%H:%M:%S')}] m.Stock API Login સફળ! Status: {gen_resp.get('status', 'OK')} | Paper Trade: {PAPER_TRADE}")
 
 def get_5min_candles(token):
     today = ist_now().strftime("%Y-%m-%d")
     from_date = (ist_now() - timedelta(days=5)).strftime("%Y-%m-%d")
-    resp = mconnect.get_historical_chart("NSE", token, "5minute", from_date, today)
+    resp_raw = mconnect.get_historical_chart("NSE", token, "5minute", from_date, today)
+    resp = parse_response(resp_raw)
     df = pd.DataFrame(resp['data'], columns=['datetime', 'open', 'high', 'low', 'close', 'volume'])
     df['datetime'] = pd.to_datetime(df['datetime'])
     df['date'] = df['datetime'].dt.date
