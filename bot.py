@@ -5,15 +5,9 @@ import datetime
 import requests
 import pyotp
 
-# ==============================================================================
-# STRICT MASTER RULES 5.0 - CLOUD AI AUTO-TRADE BOT (PAPER_TRADE = True)
-# USES ONLY BUILT-IN MODULES + REQUESTS + PYOTP | NO CSV FILE | ZERO INDENT ERROR
-# ==============================================================================
-
 PAPER_TRADE = True
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
-# --- GITHUB SECRETS ---
 MSTOCK_API_KEY = os.getenv("MSTOCK_API_KEY", "").strip()
 MSTOCK_USER_ID = os.getenv("MSTOCK_USER_ID", "").strip()
 MSTOCK_PASSWORD = os.getenv("MSTOCK_PASSWORD", "").strip()
@@ -21,14 +15,12 @@ MSTOCK_TOTP_SECRET = os.getenv("MSTOCK_TOTP_SECRET", "").strip()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
-# --- CAPITAL & RISK PARAMETERS ---
 ALLOCATED_CAPITAL = 50000.0
 MAX_EXPOSURE_CAP = 225000.0
 CHART_RISK_PER_TRADE = 225.0
 MAX_TRADES_PER_DAY = 2
 DAILY_LOSS_LIMIT = 500.0
 
-# --- F&O LIQUID WATCHLIST (NSE SYMBOLS) ---
 FO_WATCHLIST = [
     "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL",
     "LT", "AXISBANK", "KOTAKBANK", "BAJFINANCE", "MARUTI", "SUNPHARMA",
@@ -37,7 +29,6 @@ FO_WATCHLIST = [
     "BEL", "HAL", "TRENT", "ZOMATO", "JIOFIN", "DLF", "INDIGO", "LODHA"
 ]
 
-# --- GLOBAL STATE ---
 active_trades = {}
 completed_trades = []
 stopped_symbols = set()
@@ -54,9 +45,10 @@ def now_ist():
 
 def send_telegram(message):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print(f"[TELEGRAM SKIPPED]\n{message}")
+        print("ERROR: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret is empty!")
         return
-    url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage"
+    base = "https://telegram.org"
+    url = base + TELEGRAM_BOT_TOKEN + "/sendMessage"
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
         "text": message,
@@ -64,10 +56,9 @@ def send_telegram(message):
     }
     try:
         resp = requests.post(url, json=payload, timeout=10)
-        if resp.status_code != 200:
-            print(f"Telegram API Error: {resp.text}")
+        print("Telegram HTTP:", resp.status_code, resp.text)
     except Exception as e:
-        print(f"Telegram Error: {e}")
+        print("Telegram Exception:", e)
 
 
 def mstock_auto_login():
@@ -95,7 +86,8 @@ def calculate_mstock_charges(buy_val, sell_val):
 
 
 def get_stock_data(symbol):
-    url = f"https://yahoo.com{symbol}.NS?interval=5m&range=5d"
+    base_url = "https://yahoo.com"
+    url = f"{base_url}{symbol}.NS?interval=5m&range=5d"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=10)
         if resp.status_code != 200:
@@ -310,4 +302,13 @@ def monitor_active_trades():
         ltp = curr["close"]
         high_now = curr["high"]
         low_now = curr["low"]
-        
+        ema10_prev = today_candles[-2]["ema10"] if len(today_candles) >= 2 else ltp
+        close_prev = today_candles[-2]["close"] if len(today_candles) >= 2 else ltp
+        side = trade["side"]
+
+        if trade["status"] == "PENDING":
+            triggered = (side == "BUY" and high_now >= trade["trigger"]) or (
+                side == "SELL" and low_now <= trade["trigger"]
+            )
+            if triggered:
+                trade["status"] = "ACTIVE"
