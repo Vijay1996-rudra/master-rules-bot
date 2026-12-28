@@ -1,206 +1,200 @@
-import os, time, math, datetime, requests, pyotp
+import os, time, pyotp, requests
+import pandas as pd
+from datetime import datetime, time as dtime, timezone, timedelta
+from tradingapi_b.mconnect import MConnectB
 
-PAPER_TRADE = True
-IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
-TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-MS_KEY = os.getenv("MSTOCK_API_KEY", "").strip()
-MS_UID = os.getenv("MSTOCK_USER_ID", "").strip()
-MS_PWD = os.getenv("MSTOCK_PASSWORD", "").strip()
-MS_TOTP = os.getenv("MSTOCK_TOTP_SECRET", "").strip()
+API_KEY = os.environ.get("MSTOCK_API_KEY")
+USER_ID = os.environ.get("MSTOCK_USER_ID")
+PASSWORD = os.environ.get("MSTOCK_PASSWORD")
+TOTP_SECRET = os.environ.get("MSTOCK_TOTP_SECRET")
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
-MAX_CAP = 225000.0
-RISK_PT = 225.0
-MAX_TRADES = 2
-MAX_LOSS = 500.0
+MAX_EXPOSURE = 225000.0
+CHART_RISK_RPT = 225.0
+MAX_TRADES_PER_DAY = 2
+SL_GAP_PERCENT = 0.001
+IST = timezone(timedelta(hours=5, minutes=30))
 
 WATCHLIST = [
-    "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL",
-    "LT", "AXISBANK", "KOTAKBANK", "BAJFINANCE", "MARUTI", "SUNPHARMA",
-    "TATAMOTORS", "TATASTEEL", "NTPC", "POWERGRID", "M&M", "HINDUNILVR",
-    "ULTRACEMCO", "ADANIENT", "ADANIPORTS", "TITAN", "ONGC", "COALINDIA",
-    "BEL", "HAL", "TRENT", "ZOMATO", "JIOFIN", "DLF", "INDIGO", "LODHA"
+    {"symbol": "RELIANCE-EQ", "token": "2885"},
+    {"symbol": "INFY-EQ", "token": "1594"},
+    {"symbol": "TCS-EQ", "token": "11536"},
+    {"symbol": "HDFCBANK-EQ", "token": "1333"},
+    {"symbol": "ICICIBANK-EQ", "token": "4963"},
+    {"symbol": "SBIN-EQ", "token": "3045"},
+    {"symbol": "TATAMOTORS-EQ", "token": "3456"},
+    {"symbol": "AXISBANK-EQ", "token": "5900"},
+    {"symbol": "BAJFINANCE-EQ", "token": "317"},
+    {"symbol": "LT-EQ", "token": "11483"},
+    {"symbol": "TECHM-EQ", "token": "13538"},
+    {"symbol": "FORTIS-EQ", "token": "14592"}
 ]
 
-active, done, stopped, trade_cnt = {}, [], set(), 0
-HDR = {"User-Agent": "Mozilla/5.0"}
+mconnect = MConnectB()
 
-def now_ist():
-    return datetime.datetime.now(IST)
+def ist_now():
+    return datetime.now(IST)
 
-def send_tg(msg):
-    if not TG_TOKEN or not TG_CHAT:
-        print("Missing Telegram Secrets")
+def send_telegram(msg):
+    if not TG_TOKEN or not TG_CHAT_ID:
         return
-    u = "https://" + "api." + "telegram." + "org/bot" + TG_TOKEN + "/sendMessage"
     try:
-        r = requests.post(u, json={"chat_id": TG_CHAT, "text": msg}, timeout=10)
-        print("TG Status:", r.status_code)
+        url = "https://" + "api.telegram.org" + f"/bot{TG_TOKEN}/sendMessage"
+        requests.post(url, json={"chat_id": str(TG_CHAT_ID).strip(), "text": msg, "parse_mode": "HTML"}, timeout=10)
     except Exception as e:
-        print("TG Error:", e)
+        print(f"TG Error: {e}")
 
-def login_msg():
-    if not all([MS_KEY, MS_UID, MS_PWD, MS_TOTP]):
-        return "Missing m.Stock Secrets"
-    try:
-        otp = pyotp.TOTP(MS_TOTP).now()
-        return f"MAPS API Ready | TOTP Verified ({otp[:2]}****)"
-    except Exception as e:
-        return f"TOTP Error: {e}"
+def parse_response(resp):
+    return resp.json() if hasattr(resp, 'json') else resp
 
-def charges(bv, sv):
-    turn = bv + sv
-    brok = 10.0
-    stt = round(sv * 0.00025)
-    exch = turn * 0.0000322
-    sebi = turn * 0.000001
-    stamp = round(bv * 0.00003)
-    gst = (brok + exch + sebi) * 0.18
-    return round(brok + stt + exch + sebi + stamp + gst, 2)
+def login_mstock():
+    totp = pyotp.TOTP(TOTP_SECRET).now()
+    login_resp = parse_response(mconnect.login(USER_ID, PASSWORD))
+    data = login_resp.get('data') or {}
+    req_token = data.get('refreshToken') or data.get('request_token') or data.get('ugid') or data.get('jwtToken')
+    if not req_token:
+        raise Exception(f"Token missing: {login_resp}")
+    mconnect.generate_session(API_KEY, req_token, totp)
+    send_telegram(f"🤖 <b>Master Rules 5.0 Bot ચાલુ થયો!</b>\n⏰ સમય: {ist_now().strftime('%H:%M:%S')} IST\n📊 મોડ: Paper Trade + Live P&L Report")
 
-def fetch(sym):
-    u = "https://" + "query1.finance." + "yahoo." + f"com/v8/finance/chart/{sym}.NS?interval=5m&range=5d"
-    try:
-        r = requests.get(u, headers=HDR, timeout=10)
-        res = r.json().get("chart", {}).get("result", [])
-        if not res:
-            return None
-        ts = res[0].get("timestamp", [])
-        q = res[0].get("indicators", {}).get("quote", [{}])[0]
-        O, H, L, C, V = q.get("open", []), q.get("high", []), q.get("low", []), q.get("close", []), q.get("volume", [])
-        if len(ts) < 30:
-            return None
-        cs, ema, k = [], None, 2.0 / 11.0
-        for i in range(len(ts)):
-            if None in (O[i], H[i], L[i], C[i]):
-                continue
-            c = float(C[i])
-            ema = c if ema is None else (c * k) + (ema * (1.0 - k))
-            dt = datetime.datetime.fromtimestamp(ts[i], tz=IST)
-            cs.append({"d": dt.date(), "o": float(O[i]), "h": float(H[i]), "l": float(L[i]), "c": c, "v": float(V[i] or 0), "ema": ema})
-        td = now_ist().date()
-        tc = [x for x in cs if x["d"] == td]
-        pc = [x for x in cs if x["d"] < td]
-        if not tc or not pc:
-            return None
-        ld = pc[-1]["d"]
-        ldc = [x for x in pc if x["d"] == ld]
-        return {"pdh": max(x["h"] for x in ldc), "pdl": min(x["l"] for x in ldc), "tc": tc}
-    except Exception:
+def get_5min_candles(token):
+    today = ist_now().strftime("%Y-%m-%d")
+    from_date = (ist_now() - timedelta(days=5)).strftime("%Y-%m-%d")
+    resp = parse_response(mconnect.get_historical_chart("NSE", token, "5minute", from_date, today))
+    df = pd.DataFrame(resp['data'], columns=['datetime', 'open', 'high', 'low', 'close', 'volume'])
+    df['datetime'] = pd.to_datetime(df['datetime'])
+    df['date'] = df['datetime'].dt.date
+    df['ema10'] = df['close'].ewm(span=10, adjust=False).mean()
+    return df
+
+def analyze_stock(df):
+    today_date = df['date'].iloc[-1]
+    prev_days = df[df['date'] < today_date]
+    if prev_days.empty:
         return None
+    prev_day_df = prev_days[prev_days['date'] == prev_days['date'].max()]
+    pdh = prev_day_df['high'].max()
+    pdl = prev_day_df['low'].min()
+    today_df = df[df['date'] == today_date].reset_index(drop=True)
+    if len(today_df) < 5:
+        return None
+    closed_df = today_df.iloc[:-1].copy()
+    last_c = closed_df.iloc[-1]
+    prev_c = closed_df.iloc[-2]
+    day_open = closed_df.iloc[0]['open']
+    day_high = closed_df['high'].max()
+    lowest_vol = closed_df['volume'].min()
 
-def scan(sym, d):
-    tc, pdh, pdl = d["tc"], d["pdh"], d["pdl"]
-    if len(tc) < 5:
-        return None
-    comp = tc[:-1]
-    cp, cm = comp[-1], comp[-2]
-    if pdl <= cp["c"] <= pdh:
-        return None
-    mv = min(x["v"] for x in comp[3:])
-    if cp["c"] > pdh:
-        if cp["c"] < cp["o"] and cp["v"] <= mv and cp["l"] > pdh:
-            return {"sym": sym, "side": "BUY", "stp": "Strategy A (Low Vol Red > PDH)", "trg": round(cp["h"] + 0.05, 2), "sl": round(cp["l"] - 0.05, 2), "pdh": round(pdh, 2), "pdl": round(pdl, 2)}
-        if cm["c"] > cm["o"] and cp["c"] < cp["o"] and cp["h"] <= cm["h"] and cp["l"] >= cm["l"] and cm["l"] > pdh:
-            return {"sym": sym, "side": "BUY", "stp": "Strategy B (Vande Bharat > PDH)", "trg": round(cm["h"] + 0.05, 2), "sl": round(cp["l"] - 0.05, 2), "pdh": round(pdh, 2), "pdl": round(pdl, 2)}
-    if cp["c"] < pdl:
-        df = (cp["o"] >= cp["h"] * 0.998) and (cp["c"] < pdl) and (cp["c"] < cp["ema"])
-        tag = " + Downfall" if df else ""
-        if cp["c"] > cp["o"] and cp["v"] <= mv and cp["h"] < pdl:
-            return {"sym": sym, "side": "SELL", "stp": f"Strategy A (Low Vol Green < PDL{tag})", "trg": round(cp["l"] - 0.05, 2), "sl": round(cp["h"] + 0.05, 2), "pdh": round(pdh, 2), "pdl": round(pdl, 2)}
-        if cm["c"] < cm["o"] and cp["c"] > cp["o"] and cp["h"] <= cm["h"] and cp["l"] >= cm["l"] and cm["h"] < pdl:
-            return {"sym": sym, "side": "SELL", "stp": f"Strategy B (Vande Bharat < PDL{tag})", "trg": round(cm["l"] - 0.05, 2), "sl": round(cp["h"] + 0.05, 2), "pdh": round(pdh, 2), "pdl": round(pdl, 2)}
+    if (day_open >= day_high * 0.998) and (last_c['close'] < pdl) and (last_c['close'] < last_c['ema10']):
+        if (last_c['close'] > last_c['open']) and (last_c['volume'] == lowest_vol):
+            return {"side": "SELL", "setup": "Strategy A (Lowest Vol)", "trigger": round(last_c['low'] - 0.05, 2), "sl": round(last_c['high'] + 0.05, 2)}
+        if (prev_c['close'] < prev_c['open']) and (last_c['close'] > last_c['open']) and (last_c['high'] <= prev_c['high']) and (last_c['low'] >= prev_c['low']):
+            return {"side": "SELL", "setup": "Strategy B (Inside Bar)", "trigger": round(prev_c['low'] - 0.05, 2), "sl": round(last_c['high'] + 0.05, 2)}
+
+    if (last_c['close'] > pdh) and (last_c['close'] > last_c['ema10']):
+        if (last_c['close'] < last_c['open']) and (last_c['volume'] == lowest_vol):
+            return {"side": "BUY", "setup": "Strategy A (Lowest Vol)", "trigger": round(last_c['high'] + 0.05, 2), "sl": round(last_c['low'] - 0.05, 2)}
+        if (prev_c['close'] > prev_c['open']) and (last_c['close'] < last_c['open']) and (last_c['high'] <= prev_c['high']) and (last_c['low'] >= prev_c['low']):
+            return {"side": "BUY", "setup": "Strategy B (Inside Bar)", "trigger": round(prev_c['high'] + 0.05, 2), "sl": round(last_c['low'] - 0.05, 2)}
     return None
 
-def build_ord(s):
-    rps = abs(s["trg"] - s["sl"])
-    if rps <= 0:
+def calculate_order_params(signal):
+    trigger = signal['trigger']
+    sl = signal['sl']
+    risk = abs(trigger - sl)
+    if risk <= 0:
         return None
-    qty = min(math.floor(RISK_PT / rps), math.floor(MAX_CAP / s["trg"]))
-    if qty < 2:
+    qty = min(int(CHART_RISK_RPT // risk), int(MAX_EXPOSURE // trigger))
+    if qty < 1:
         return None
-    gap = max(round(s["trg"] * 0.001, 2), 0.05)
-    lim = round(s["trg"] + gap, 2) if s["side"] == "BUY" else round(s["trg"] - gap, 2)
-    tgt = round(s["trg"] + 2 * rps, 2) if s["side"] == "BUY" else round(s["trg"] - 2 * rps, 2)
-    s.update({"qty": qty, "lim": lim, "tgt": tgt})
-    return s
+    gap = round(trigger * SL_GAP_PERCENT, 2)
+    limit_p = round(trigger + gap, 2) if signal['side'] == "BUY" else round(trigger - gap, 2)
+    t1_2 = round(trigger + (2 * risk), 2) if signal['side'] == "BUY" else round(trigger - (2 * risk), 2)
+    return {"qty": qty, "trigger": trigger, "limit": limit_p, "sl": sl, "target_1_2": t1_2}
 
-def monitor():
-    for sym in list(active.keys()):
-        t = active[sym]
-        d = fetch(sym)
-        if not d:
-            continue
-        tc = d["tc"]
-        cur, side = tc[-1], t["side"]
-        if t["st"] == "PENDING":
-            if (side == "BUY" and cur["h"] >= t["trg"]) or (side == "SELL" and cur["l"] <= t["trg"]):
-                t["st"], t["ent"] = "ACTIVE", t["trg"]
-                send_tg(f"ORDER TRIGGERED (PAPER)\nStock: {sym} ({side})\nEntry: Rs.{t['ent']} | Qty: {t['qty']}\nSL: Rs.{t['sl']} | 1:2 Target: Rs.{t['tgt']}")
-            continue
-        if (side == "BUY" and cur["l"] <= t["sl"]) or (side == "SELL" and cur["h"] >= t["sl"]):
-            ex = t["sl"]
-            pnl = t["bpnl"] + ((ex - t["ent"]) * t["rem"] if side == "BUY" else (t["ent"] - ex) * t["rem"])
-            chg = charges(t["ent"] * t["qty"], t["bval"] + ex * t["rem"])
-            net = round(pnl - chg, 2)
-            done.append({"sym": sym, "side": side, "qty": t["qty"], "gross": round(pnl, 2), "chg": chg, "net": net, "rsn": "SL/CSL Hit"})
-            stopped.add(sym)
-            del active[sym]
-            send_tg(f"SL / CSL HIT - NO RE-ENTRY\nStock: {sym} ({side})\nExit: Rs.{ex} | Gross: Rs.{round(pnl,2)} | Net P&L: Rs.{net}")
-            continue
-        if not t["tdone"] and ((side == "BUY" and cur["h"] >= t["tgt"]) or (side == "SELL" and cur["l"] <= t["tgt"])):
-            bq = t["qty"] // 2
-            rq = t["qty"] - bq
-            bp = (t["tgt"] - t["ent"]) * bq if side == "BUY" else (t["ent"] - t["tgt"]) * bq
-            t.update({"tdone": True, "rem": rq, "bpnl": bp, "bval": t["tgt"] * bq, "sl": t["ent"]})
-            send_tg(f"1:2 TARGET HIT - 50% BOOKED + CSL\nStock: {sym} ({side})\nBooked: {bq} Qty @ Rs.{t['tgt']} (+Rs.{round(bp,2)})\nTrailing {rq} Qty | New SL: Rs.{t['sl']} + 10 EMA")
-            continue
-        if t["tdone"] and len(tc) >= 2:
-            prv = tc[-2]
-            if (side == "BUY" and prv["c"] < prv["ema"]) or (side == "SELL" and prv["c"] > prv["ema"]):
-                ex = cur["c"]
-                pnl = t["bpnl"] + ((ex - t["ent"]) * t["rem"] if side == "BUY" else (t["ent"] - ex) * t["rem"])
-                chg = charges(t["ent"] * t["qty"], t["bval"] + ex * t["rem"])
-                net = round(pnl - chg, 2)
-                done.append({"sym": sym, "side": side, "qty": t["qty"], "gross": round(pnl, 2), "chg": chg, "net": net, "rsn": "10 EMA Trail"})
-                del active[sym]
-                send_tg(f"10 EMA TRAIL EXIT (CLOSED)\nStock: {sym} ({side})\nExit: Rs.{ex} | Gross: Rs.{round(pnl,2)} | Net P&L: Rs.{net}")
+def calc_charges(entry_p, exit_p, qty, side):
+    buy_v = (entry_p if side == "BUY" else exit_p) * qty
+    sell_v = (exit_p if side == "BUY" else entry_p) * qty
+    turn = buy_v + sell_v
+    brok = 10.0
+    stt = round(sell_v * 0.00025)
+    txn = turn * 0.0000325
+    sebi = turn * 0.000001
+    stamp = round(buy_v * 0.00003)
+    gst = (brok + txn + sebi) * 0.18
+    return round(brok + stt + txn + sebi + stamp + gst, 2)
 
-def eod():
-    for sym in list(active.keys()):
-        t = active[sym]
-        if t["st"] == "ACTIVE":
-            d = fetch(sym)
-            ex = d["tc"][-1]["c"] if d else t["ent"]
-            pnl = t["bpnl"] + ((ex - t["ent"]) * t["rem"] if t["side"] == "BUY" else (t["ent"] - ex) * t["rem"])
-            chg = charges(t["ent"] * t["qty"], t["bval"] + ex * t["rem"])
-            net = round(pnl - chg, 2)
-            done.append({"sym": sym, "side": t["side"], "qty": t["qty"], "gross": round(pnl, 2), "chg": chg, "net": net, "rsn": "03:15 PM Square-Off"})
-        del active[sym]
-    tg = round(sum(x["gross"] for x in done), 2)
-    tc = round(sum(x["chg"] for x in done), 2)
-    tn = round(sum(x["net"] for x in done), 2)
-    msg = [f"EOD NET P&L REPORT ({now_ist().strftime('%d-%b-%Y')}) | PAPER TRADE", "----------------------"]
-    if not done:
-        msg.append("NO-TRADE TODAY (No 100% rule-compliant setup found).")
+def finalize_trade(trade, exit_p, status, active_trades, completed_trades):
+    qty = trade['qty']
+    entry = trade['trigger']
+    if trade['half_booked']:
+        hq = qty // 2
+        rq = qty - hq
+        g1 = (trade['target_1_2'] - entry) if trade['side'] == "BUY" else (entry - trade['target_1_2'])
+        g2 = (exit_p - entry) if trade['side'] == "BUY" else (entry - exit_p)
+        gross = round((g1 * hq) + (g2 * rq), 2)
+        avg_exit = round((trade['target_1_2'] * hq + exit_p * rq) / qty, 2)
     else:
-        for i, x in enumerate(done, 1):
-            msg.append(f"{i}. {x['sym']} ({x['side']} | Qty:{x['qty']}) -> Gross: Rs.{x['gross']} | Chg: Rs.{x['chg']} | Net: Rs.{x['net']} ({x['rsn']})")
-    msg.extend(["----------------------", f"Gross: Rs.{tg} | m.Stock Charges: -Rs.{tc} | Today Net P&L: Rs.{tn}"])
-    send_tg("\n".join(msg))
+        g = (exit_p - entry) if trade['side'] == "BUY" else (entry - exit_p)
+        gross = round(g * qty, 2)
+        avg_exit = round(exit_p, 2)
+    charges = calc_charges(entry, avg_exit, qty, trade['side'])
+    net = round(gross - charges, 2)
+    trade['gross_pnl'], trade['charges'], trade['net_pnl'] = gross, charges, net
+    active_trades.remove(trade)
+    completed_trades.append(trade)
+    emoji = "🟢" if net >= 0 else "🔴"
+    send_telegram(f"{emoji} <b>TRADE CLOSED: {trade['symbol']}</b>\n📌 Status: {status}\n💵 Gross: ₹{gross:+.2f} | Charges: -₹{charges:.2f}\n💰 <b>NET P&L: ₹{net:+.2f}</b>")
 
-def main():
-    global trade_cnt
-    send_tg(f"MASTER RULES 5.0 BOT STARTED\nTime: {now_ist().strftime('%H:%M:%S IST')}\nMode: PAPER_TRADE = True\nBroker: {login_msg()}\nRisk: Rs.225 Chart Risk | Max 2 Trades/Day")
+def monitor_trades(active_trades, completed_trades):
+    for trade in list(active_trades):
+        try:
+            df = get_5min_candles(trade['token'])
+            lc = df.iloc[-1]
+            hi, lo, cl, ema = lc['high'], lc['low'], lc['close'], lc['ema10']
+            if not trade['triggered']:
+                if (trade['side'] == "BUY" and hi >= trade['trigger']) or (trade['side'] == "SELL" and lo <= trade['trigger']):
+                    trade['triggered'] = True
+                    send_telegram(f"⚡ <b>ORDER TRIGGERED!</b>\n📌 {trade['symbol']} ({trade['side']}) @ ₹{trade['trigger']}")
+                continue
+            if trade['side'] == "BUY":
+                if lo <= trade['current_sl']:
+                    finalize_trade(trade, trade['current_sl'], "CSL Hit" if trade['half_booked'] else "SL Hit ❌", active_trades, completed_trades)
+                elif not trade['half_booked'] and hi >= trade['target_1_2']:
+                    trade['half_booked'], trade['current_sl'] = True, trade['trigger']
+                    send_telegram(f"🎯 <b>1:2 TARGET HIT (50% BOOKED)!</b>\n📌 {trade['symbol']} @ ₹{trade['target_1_2']}\n🛡 બાકી 50% SL Cost પર!")
+                elif trade['half_booked'] and cl < ema:
+                    finalize_trade(trade, cl, "10 EMA Trail Exit ✅", active_trades, completed_trades)
+            else:
+                if hi >= trade['current_sl']:
+                    finalize_trade(trade, trade['current_sl'], "CSL Hit" if trade['half_booked'] else "SL Hit ❌", active_trades, completed_trades)
+                elif not trade['half_booked'] and lo <= trade['target_1_2']:
+                    trade['half_booked'], trade['current_sl'] = True, trade['trigger']
+                    send_telegram(f"🎯 <b>1:2 TARGET HIT (50% BOOKED)!</b>\n📌 {trade['symbol']} @ ₹{trade['target_1_2']}\n🛡 બાકી 50% SL Cost પર!")
+                elif trade['half_booked'] and cl > ema:
+                    finalize_trade(trade, cl, "10 EMA Trail Exit ✅", active_trades, completed_trades)
+        except Exception as e:
+            print(f"Monitor error: {e}")
+
+def run_bot():
+    login_mstock()
+    trades_today = 0
+    traded = set()
+    active, completed = [], []
     while True:
-        hm = now_ist().hour * 100 + now_ist().minute
-        if hm >= 1515:
-            eod()
+        now = ist_now().time()
+        if now >= dtime(15, 15):
+            for t in list(active):
+                if t['triggered']:
+                    finalize_trade(t, get_5min_candles(t['token']).iloc[-1]['close'], "03:15 PM Auto Square-off", active, completed)
+                else:
+                    active.remove(t)
+            tg = round(sum(t['gross_pnl'] for t in completed), 2)
+            tc = round(sum(t['charges'] for t in completed), 2)
+            tn = round(sum(t['net_pnl'] for t in completed), 2)
+            em = "🎉" if tn > 0 else ("📉" if tn < 0 else "⚖️")
+            send_telegram(f"{em} <b>DAILY EOD P&L REPORT ({ist_now().strftime('%d-%b-%Y')})</b>\n━━━━━━━━━━━━━━━━━━━━\n📊 કુલ ટ્રેડ: {len(completed)}\n💵 Gross P&L: ₹{tg:+.2f}\n🧾 Charges: -₹{tc:.2f}\n💰 <b>NET P&L: ₹{tn:+.2f}</b>\n━━━━━━━━━━━━━━━━━━━━\n🛑 બોટ બંધ થાય છે.")
             break
         if active:
-            monitor()
-        if 930 <= hm <= 1430 and trade_cnt < MAX_TRADES and sum(x["net"] for x in done) > -MAX_LOSS:
-            for sym in WATCHLIST:
-                if sym in active or sym in stopped or trade_cnt >= MAX_TRADES:
-                    continue
-                d = fetch(sym)
+            monitor_trades(active, completed)
