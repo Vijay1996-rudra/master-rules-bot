@@ -1,4 +1,7 @@
-import os, time, pyotp, requests
+import os
+import time
+import pyotp
+import requests
 import pandas as pd
 from datetime import datetime, time as dtime, timezone, timedelta
 from tradingapi_b.mconnect import MConnectB
@@ -38,12 +41,15 @@ def ist_now():
 
 def send_telegram(msg):
     if not TG_TOKEN or not TG_CHAT_ID:
+        print("TG credentials missing")
         return
     try:
-        url = "https://" + "api.telegram.org" + f"/bot{TG_TOKEN}/sendMessage"
-        requests.post(url, json={"chat_id": str(TG_CHAT_ID).strip(), "text": msg, "parse_mode": "HTML"}, timeout=10)
+        host = "api.telegram.org"
+        url = f"https://{host}/bot{TG_TOKEN}/sendMessage"
+        r = requests.post(url, json={"chat_id": str(TG_CHAT_ID).strip(), "text": msg, "parse_mode": "HTML"}, timeout=10)
+        print("TG Response:", r.status_code)
     except Exception as e:
-        print(f"TG Error: {e}")
+        print("TG Error:", e)
 
 def parse_response(resp):
     return resp.json() if hasattr(resp, 'json') else resp
@@ -56,6 +62,7 @@ def login_mstock():
     if not req_token:
         raise Exception(f"Token missing: {login_resp}")
     mconnect.generate_session(API_KEY, req_token, totp)
+    print("Login Success at", ist_now().strftime("%H:%M:%S"))
     send_telegram(f"🤖 <b>Master Rules 5.0 Bot ચાલુ થયો!</b>\n⏰ સમય: {ist_now().strftime('%H:%M:%S')} IST\n📊 મોડ: Paper Trade + Live P&L Report")
 
 def get_5min_candles(token):
@@ -141,7 +148,9 @@ def finalize_trade(trade, exit_p, status, active_trades, completed_trades):
         avg_exit = round(exit_p, 2)
     charges = calc_charges(entry, avg_exit, qty, trade['side'])
     net = round(gross - charges, 2)
-    trade['gross_pnl'], trade['charges'], trade['net_pnl'] = gross, charges, net
+    trade['gross_pnl'] = gross
+    trade['charges'] = charges
+    trade['net_pnl'] = net
     active_trades.remove(trade)
     completed_trades.append(trade)
     emoji = "🟢" if net >= 0 else "🔴"
@@ -162,7 +171,8 @@ def monitor_trades(active_trades, completed_trades):
                 if lo <= trade['current_sl']:
                     finalize_trade(trade, trade['current_sl'], "CSL Hit" if trade['half_booked'] else "SL Hit ❌", active_trades, completed_trades)
                 elif not trade['half_booked'] and hi >= trade['target_1_2']:
-                    trade['half_booked'], trade['current_sl'] = True, trade['trigger']
+                    trade['half_booked'] = True
+                    trade['current_sl'] = trade['trigger']
                     send_telegram(f"🎯 <b>1:2 TARGET HIT (50% BOOKED)!</b>\n📌 {trade['symbol']} @ ₹{trade['target_1_2']}\n🛡 બાકી 50% SL Cost પર!")
                 elif trade['half_booked'] and cl < ema:
                     finalize_trade(trade, cl, "10 EMA Trail Exit ✅", active_trades, completed_trades)
@@ -170,18 +180,20 @@ def monitor_trades(active_trades, completed_trades):
                 if hi >= trade['current_sl']:
                     finalize_trade(trade, trade['current_sl'], "CSL Hit" if trade['half_booked'] else "SL Hit ❌", active_trades, completed_trades)
                 elif not trade['half_booked'] and lo <= trade['target_1_2']:
-                    trade['half_booked'], trade['current_sl'] = True, trade['trigger']
+                    trade['half_booked'] = True
+                    trade['current_sl'] = trade['trigger']
                     send_telegram(f"🎯 <b>1:2 TARGET HIT (50% BOOKED)!</b>\n📌 {trade['symbol']} @ ₹{trade['target_1_2']}\n🛡 બાકી 50% SL Cost પર!")
                 elif trade['half_booked'] and cl > ema:
                     finalize_trade(trade, cl, "10 EMA Trail Exit ✅", active_trades, completed_trades)
         except Exception as e:
-            print(f"Monitor error: {e}")
+            print("Monitor error:", e)
 
 def run_bot():
     login_mstock()
     trades_today = 0
     traded = set()
-    active, completed = [], []
+    active = []
+    completed = []
     while True:
         now = ist_now().time()
         if now >= dtime(15, 15):
@@ -194,7 +206,3 @@ def run_bot():
             tc = round(sum(t['charges'] for t in completed), 2)
             tn = round(sum(t['net_pnl'] for t in completed), 2)
             em = "🎉" if tn > 0 else ("📉" if tn < 0 else "⚖️")
-            send_telegram(f"{em} <b>DAILY EOD P&L REPORT ({ist_now().strftime('%d-%b-%Y')})</b>\n━━━━━━━━━━━━━━━━━━━━\n📊 કુલ ટ્રેડ: {len(completed)}\n💵 Gross P&L: ₹{tg:+.2f}\n🧾 Charges: -₹{tc:.2f}\n💰 <b>NET P&L: ₹{tn:+.2f}</b>\n━━━━━━━━━━━━━━━━━━━━\n🛑 બોટ બંધ થાય છે.")
-            break
-        if active:
-            monitor_trades(active, completed)
