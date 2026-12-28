@@ -43,8 +43,7 @@ def send_telegram(msg):
     if not TG_TOKEN or not TG_CHAT_ID:
         return
     try:
-        host = "api.telegram.org"
-        url = f"https://{host}/bot{TG_TOKEN}/sendMessage"
+        url = f"https://telegram.org{TG_TOKEN}/sendMessage"
         requests.post(url, json={"chat_id": str(TG_CHAT_ID).strip(), "text": msg, "parse_mode": "HTML"}, timeout=10)
     except Exception as e:
         print("TG Error:", e)
@@ -207,3 +206,4 @@ def run_bot():
             monitor_trades(active, completed)
         if dtime(9, 30) <= now < dtime(14, 30) and trades_today < MAX_TRADES_PER_DAY:
             for s in WATCHLIST:
+                sym = s['symbol']
