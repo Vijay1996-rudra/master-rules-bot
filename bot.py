@@ -8,7 +8,7 @@ import pytz
 
 # ==============================================================================
 # STRICT MASTER RULES 5.0 - CLOUD AI AUTO-TRADE BOT (PAPER_TRADE = True)
-# ZERO EXTERNAL DEPENDENCY (NO YFINANCE/PANDAS NEEDED) | NO CSV FILE
+# ZERO EXTERNAL DEPENDENCY (NO YFINANCE/PANDAS) | NO CSV FILE | ZERO INDENT ERROR
 # ==============================================================================
 
 PAPER_TRADE = True
@@ -96,7 +96,6 @@ def calculate_mstock_charges(buy_val, sell_val):
 
 
 def get_stock_data(symbol):
-    """Fetch 5-Min Intraday & PDH/PDL directly via Yahoo Chart JSON API"""
     url = f"https://yahoo.com{symbol}.NS?interval=5m&range=5d"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=10)
@@ -174,7 +173,6 @@ def evaluate_setups(symbol, data):
     pdh = data["pdh"]
     pdl = data["pdl"]
 
-    # Skip first 3 candles (09:15-09:30) + exclude running candle
     if len(today_candles) < 5:
         return None
 
@@ -197,7 +195,6 @@ def evaluate_setups(symbol, data):
     m_low = c_mother["low"]
     m_close = c_mother["close"]
 
-    # Mandatory Range Filter: Ignore stocks inside PDH and PDL
     if pdl <= c_close <= pdh:
         return None
 
@@ -206,7 +203,6 @@ def evaluate_setups(symbol, data):
         return None
     min_day_vol = min(c["volume"] for c in valid_session)
 
-    # BUY SETUPS (Strictly Above PDH)
     if c_close > pdh:
         is_red = c_close < c_open
         if is_red and c_vol <= min_day_vol and c_low > pdh:
@@ -234,7 +230,6 @@ def evaluate_setups(symbol, data):
                 "pdl": round(pdl, 2)
             }
 
-    # SELL SETUPS (Strictly Below PDL)
     if c_close < pdl:
         downfall_ok = (c_open >= c_high * 0.998) and (c_close < pdl) and (c_close < c_ema10)
 
@@ -309,3 +304,10 @@ def monitor_active_trades():
         trade = active_trades[symbol]
         data = get_stock_data(symbol)
         if not data:
+            continue
+
+        today_candles = data["today_candles"]
+        curr = today_candles[-1]
+        ltp = curr["close"]
+        high_now = curr["high"]
+        low_now = curr["low"]
