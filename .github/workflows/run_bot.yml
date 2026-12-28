@@ -5,28 +5,21 @@ on:
     - cron: '58 3 * * 1-5'
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
   run-trading-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 375
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install required libraries
-        run: |
-          pip install mStock-TradingApi-B pandas numpy pyotp requests
+      - name: Install libraries
+        run: pip install mStock-TradingApi-B pandas numpy pyotp requests
 
-      - name: Run Master Rules 5.0 Bot
+      - name: Create and Run Bot
         env:
           MSTOCK_API_KEY: ${{ secrets.MSTOCK_API_KEY }}
           MSTOCK_USER_ID: ${{ secrets.MSTOCK_USER_ID }}
@@ -35,16 +28,148 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python bot.py
+          cat << 'EOF' > bot.py
+          import os, time, pyotp, requests, pandas as pd
+          from datetime import datetime, time as dtime, timezone, timedelta
+          from tradingapi_b.mconnect import MConnectB
 
-      - name: Save Paper Trade Log to GitHub
-        if: always()
-        run: |
-          if [ -f paper_trades_log.csv ]; then
-            git config --local user.email "bot@github.com"
-            git config --local user.name "MasterRulesBot"
-            git add paper_trades_log.csv
-            git commit -m "Update paper trade log" || echo "No changes"
-            git push
-     
-          fi
+          API_KEY = os.environ.get("MSTOCK_API_KEY")
+          USER_ID = os.environ.get("MSTOCK_USER_ID")
+          PASSWORD = os.environ.get("MSTOCK_PASSWORD")
+          TOTP_SECRET = os.environ.get("MSTOCK_TOTP_SECRET")
+          TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+          TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+          IST = timezone(timedelta(hours=5, minutes=30))
+
+          WATCHLIST = [
+              {"symbol": "RELIANCE-EQ", "token": "2885"}, {"symbol": "INFY-EQ", "token": "1594"},
+              {"symbol": "TCS-EQ", "token": "11536"}, {"symbol": "HDFCBANK-EQ", "token": "1333"},
+              {"symbol": "ICICIBANK-EQ", "token": "4963"}, {"symbol": "SBIN-EQ", "token": "3045"},
+              {"symbol": "TATAMOTORS-EQ", "token": "3456"}, {"symbol": "AXISBANK-EQ", "token": "5900"},
+              {"symbol": "BAJFINANCE-EQ", "token": "317"}, {"symbol": "LT-EQ", "token": "11483"},
+              {"symbol": "TECHM-EQ", "token": "13538"}, {"symbol": "FORTIS-EQ", "token": "14592"}
+          ]
+
+          mconnect = MConnectB()
+          def ist_now(): return datetime.now(IST)
+          def parse(r): return r.json() if hasattr(r, 'json') else r
+
+          def tg(msg):
+              if not TG_TOKEN or not TG_CHAT_ID: return
+              u = "https://" + "api." + "telegram.org/bot" + TG_TOKEN + "/sendMessage"
+              try: requests.post(u, json={"chat_id": str(TG_CHAT_ID).strip(), "text": msg, "parse_mode": "HTML"}, timeout=10)
+              except Exception as e: print("TG:", e)
+
+          def login():
+              totp = pyotp.TOTP(TOTP_SECRET).now()
+              lr = parse(mconnect.login(USER_ID, PASSWORD))
+              d = lr.get('data') or {}
+              tok = d.get('refreshToken') or d.get('request_token') or d.get('ugid') or d.get('jwtToken')
+              mconnect.generate_session(API_KEY, tok, totp)
+              tg(f"<b>Master Rules 5.0 Bot Started!</b>\nTime: {ist_now().strftime('%H:%M:%S')} IST")
+
+          def candles(tok):
+              t = ist_now().strftime("%Y-%m-%d")
+              f = (ist_now() - timedelta(days=5)).strftime("%Y-%m-%d")
+              r = parse(mconnect.get_historical_chart("NSE", tok, "5minute", f, t))
+              df = pd.DataFrame(r['data'], columns=['datetime', 'open', 'high', 'low', 'close', 'volume'])
+              df['date'] = pd.to_datetime(df['datetime']).dt.date
+              df['ema10'] = df['close'].ewm(span=10, adjust=False).mean()
+              return df
+
+          def check(df):
+              td = df['date'].iloc[-1]
+              pd_df = df[df['date'] < td]
+              if pd_df.empty: return None
+              last_d = pd_df[pd_df['date'] == pd_df['date'].max()]
+              pdh, pdl = last_d['high'].max(), last_d['low'].min()
+              t_df = df[df['date'] == td].reset_index(drop=True)
+              if len(t_df) < 5: return None
+              c_df = t_df.iloc[:-1]
+              lc, pc = c_df.iloc[-1], c_df.iloc[-2]
+              op, hi, lv = c_df.iloc[0]['open'], c_df['high'].max(), c_df['volume'].min()
+              if op >= hi * 0.998 and lc['close'] < pdl and lc['close'] < lc['ema10']:
+                  if lc['close'] > lc['open'] and lc['volume'] == lv:
+                      return ("SELL", "Strategy A", round(lc['low']-0.05, 2), round(lc['high']+0.05, 2))
+                  if pc['close'] < pc['open'] and lc['close'] > lc['open'] and lc['high'] <= pc['high'] and lc['low'] >= pc['low']:
+                      return ("SELL", "Strategy B", round(pc['low']-0.05, 2), round(lc['high']+0.05, 2))
+              if lc['close'] > pdh and lc['close'] > lc['ema10']:
+                  if lc['close'] < lc['open'] and lc['volume'] == lv:
+                      return ("BUY", "Strategy A", round(lc['high']+0.05, 2), round(lc['low']-0.05, 2))
+                  if pc['close'] > pc['open'] and lc['close'] < lc['open'] and lc['high'] <= pc['high'] and lc['low'] >= pc['low']:
+                      return ("BUY", "Strategy B", round(pc['high']+0.05, 2), round(lc['low']-0.05, 2))
+              return None
+
+          def charges(ep, xp, q, side):
+              bv = (ep if side == "BUY" else xp) * q
+              sv = (xp if side == "BUY" else ep) * q
+              tn = bv + sv
+              return round(10.0 + round(sv*0.00025) + tn*0.0000335 + round(bv*0.00003) + (10.0 + tn*0.0000335)*0.18, 2)
+
+          def close_trade(t, xp, st, act, comp):
+              q, ep = t['q'], t['tr']
+              if t['hb']:
+                  hq = q // 2; rq = q - hq
+                  g1 = (t['t12'] - ep) if t['s'] == "BUY" else (ep - t['t12'])
+                  g2 = (xp - ep) if t['s'] == "BUY" else (ep - xp)
+                  gr = round(g1*hq + g2*rq, 2)
+                  ax = round((t['t12']*hq + xp*rq)/q, 2)
+              else:
+                  gr = round(((xp - ep) if t['s'] == "BUY" else (ep - xp))*q, 2)
+                  ax = round(xp, 2)
+              ch = charges(ep, ax, q, t['s'])
+              nt = round(gr - ch, 2)
+              t['gr'], t['ch'], t['nt'] = gr, ch, nt
+              act.remove(t); comp.append(t)
+              tg(f"<b>CLOSED: {t['sym']}</b> ({st})\nGross: Rs.{gr:+.2f} | Chg: -Rs.{ch:.2f}\n<b>NET P&L: Rs.{nt:+.2f}</b>")
+
+          def run():
+              login()
+              cnt, trd, act, comp = 0, set(), [], []
+              while True:
+                  now = ist_now().time()
+                  if now >= dtime(15, 15):
+                      for t in list(act):
+                          if t['on']: close_trade(t, candles(t['tok']).iloc[-1]['close'], "03:15 SqOff", act, comp)
+                          else: act.remove(t)
+                      tg(f"<b>EOD P&L ({ist_now().strftime('%d-%b')})</b>\nTrades: {len(comp)}\nGross: Rs.{sum(x['gr'] for x in comp):+.2f}\nChg: -Rs.{sum(x['ch'] for x in comp):.2f}\n<b>NET P&L: Rs.{sum(x['nt'] for x in comp):+.2f}</b>")
+                      break
+                  for t in list(act):
+                      try:
+                          lc = candles(t['tok']).iloc[-1]
+                          hi, lo, cl, em = lc['high'], lc['low'], lc['close'], lc['ema10']
+                          if not t['on']:
+                              if (t['s']=="BUY" and hi>=t['tr']) or (t['s']=="SELL" and lo<=t['tr']):
+                                  t['on'] = True; tg(f"<b>TRIGGERED: {t['sym']}</b> @ Rs.{t['tr']}")
+                              continue
+                          if t['s'] == "BUY":
+                              if lo <= t['sl']: close_trade(t, t['sl'], "CSL" if t['hb'] else "SL Hit", act, comp)
+                              elif not t['hb'] and hi >= t['t12']: t['hb'], t['sl'] = True, t['tr']; tg(f"<b>1:2 HIT (50% Booked): {t['sym']}</b> | SL at Cost")
+                              elif t['hb'] and cl < em: close_trade(t, cl, "10 EMA Exit", act, comp)
+                          else:
+                              if hi >= t['sl']: close_trade(t, t['sl'], "CSL" if t['hb'] else "SL Hit", act, comp)
+                              elif not t['hb'] and lo <= t['t12']: t['hb'], t['sl'] = True, t['tr']; tg(f"<b>1:2 HIT (50% Booked): {t['sym']}</b> | SL at Cost")
+                              elif t['hb'] and cl > em: close_trade(t, cl, "10 EMA Exit", act, comp)
+                      except Exception as e: print("Mon:", e)
+                  if dtime(9, 30) <= now < dtime(14, 30) and cnt < 2:
+                      for s in WATCHLIST:
+                          if s['symbol'] in trd: continue
+                          try:
+                              res = check(candles(s['token']))
+                              if res:
+                                  side, stp, tr, sl = res
+                                  rk = abs(tr - sl)
+                                  q = min(int(225.0 // rk), int(225000.0 // tr)) if rk > 0 else 0
+                                  if q >= 1:
+                                      gp = round(tr * 0.001, 2)
+                                      lm = round(tr + gp, 2) if side == "BUY" else round(tr - gp, 2)
+                                      t12 = round(tr + 2*rk, 2) if side == "BUY" else round(tr - 2*rk, 2)
+                                      act.append({"sym": s['symbol'], "tok": s['token'], "s": side, "q": q, "tr": tr, "sl": sl, "t12": t12, "on": False, "hb": False})
+                                      trd.add(s['symbol']); cnt += 1
+                                      tg(f"<b>NEW SETUP: {s['symbol']} ({side})</b>\n{stp} | Qty: {q}\nTrig: Rs.{tr} | Lim: Rs.{lm}\nSL: Rs.{sl} | 1:2: Rs.{t12}")
+                                      if cnt >= 2: break
+                          except Exception as e: print("Chk:", e)
+                  time.sleep(60)
+          run()
+          EOF
+          python bot.py
