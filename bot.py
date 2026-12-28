@@ -311,4 +311,5 @@ def monitor_active_trades():
             if triggered:
                 trade["status"] = "ACTIVE"
                 trade["entry_price"] = trade["trigger"]
+
                 
