@@ -310,3 +310,4 @@ def monitor_active_trades():
         ltp = curr["close"]
         high_now = curr["high"]
         low_now = curr["low"]
+        
