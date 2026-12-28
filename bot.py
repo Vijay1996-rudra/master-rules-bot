@@ -45,10 +45,9 @@ def now_ist():
 
 def send_telegram(message):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("ERROR: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret is empty!")
+        print("ERROR: Telegram secrets missing")
         return
-    base = "https://telegram.org"
-    url = base + TELEGRAM_BOT_TOKEN + "/sendMessage"
+    url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
         "text": message,
@@ -56,7 +55,7 @@ def send_telegram(message):
     }
     try:
         resp = requests.post(url, json=payload, timeout=10)
-        print("Telegram HTTP:", resp.status_code, resp.text)
+        print("Telegram HTTP:", resp.status_code)
     except Exception as e:
         print("Telegram Exception:", e)
 
@@ -86,8 +85,7 @@ def calculate_mstock_charges(buy_val, sell_val):
 
 
 def get_stock_data(symbol):
-    base_url = "https://yahoo.com"
-    url = f"{base_url}{symbol}.NS?interval=5m&range=5d"
+    url = f"https://yahoo.com{symbol}.NS?interval=5m&range=5d"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=10)
         if resp.status_code != 200:
@@ -312,3 +310,5 @@ def monitor_active_trades():
             )
             if triggered:
                 trade["status"] = "ACTIVE"
+                trade["entry_price"] = trade["trigger"]
+                
