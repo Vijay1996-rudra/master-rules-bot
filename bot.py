@@ -4,15 +4,14 @@ import math
 import datetime
 import requests
 import pyotp
-import pytz
 
 # ==============================================================================
 # STRICT MASTER RULES 5.0 - CLOUD AI AUTO-TRADE BOT (PAPER_TRADE = True)
-# ZERO EXTERNAL DEPENDENCY (NO YFINANCE/PANDAS) | NO CSV FILE | ZERO INDENT ERROR
+# USES ONLY BUILT-IN MODULES + REQUESTS + PYOTP | NO CSV FILE | ZERO INDENT ERROR
 # ==============================================================================
 
 PAPER_TRADE = True
-IST = pytz.timezone("Asia/Kolkata")
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
 # --- GITHUB SECRETS ---
 MSTOCK_API_KEY = os.getenv("MSTOCK_API_KEY", "").strip()
