@@ -4,13 +4,11 @@ import math
 import datetime
 import requests
 import pyotp
-import pandas as pd
-import yfinance as yf
 import pytz
 
 # ==============================================================================
 # STRICT MASTER RULES 5.0 - CLOUD AI AUTO-TRADE BOT (PAPER_TRADE = True)
-# NO CSV FILE | ZERO INDENTATION ERROR | TELEGRAM LIVE & EOD NET P&L REPORT
+# ZERO EXTERNAL DEPENDENCY (NO YFINANCE/PANDAS NEEDED) | NO CSV FILE
 # ==============================================================================
 
 PAPER_TRADE = True
@@ -27,7 +25,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 # --- CAPITAL & RISK PARAMETERS ---
 ALLOCATED_CAPITAL = 50000.0
 MAX_EXPOSURE_CAP = 225000.0
-CHART_RISK_PER_TRADE = 225.0  # Net RPT ~250 after m.Stock charges
+CHART_RISK_PER_TRADE = 225.0
 MAX_TRADES_PER_DAY = 2
 DAILY_LOSS_LIMIT = 500.0
 
@@ -46,6 +44,10 @@ completed_trades = []
 stopped_symbols = set()
 daily_trade_count = 0
 
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+}
+
 
 def now_ist():
     return datetime.datetime.now(IST)
@@ -53,7 +55,7 @@ def now_ist():
 
 def send_telegram(message):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print(f"[TELEGRAM SKIPPED - NO CREDS]\n{message}")
+        print(f"[TELEGRAM SKIPPED]\n{message}")
         return
     url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
@@ -62,29 +64,28 @@ def send_telegram(message):
         "parse_mode": "HTML"
     }
     try:
-        requests.post(url, json=payload, timeout=10)
+        resp = requests.post(url, json=payload, timeout=10)
+        if resp.status_code != 200:
+            print(f"Telegram API Error: {resp.text}")
     except Exception as e:
         print(f"Telegram Error: {e}")
 
 
 def mstock_auto_login():
-    """m.Stock (MAPS) Type B API + TOTP Verification Check"""
     if not all([MSTOCK_API_KEY, MSTOCK_USER_ID, MSTOCK_PASSWORD, MSTOCK_TOTP_SECRET]):
         return False, "Missing m.Stock API Secrets"
     try:
         totp = pyotp.TOTP(MSTOCK_TOTP_SECRET).now()
         if len(str(totp)) == 6:
             return True, f"MAPS API Ready | TOTP Verified ({totp[:2]}****)"
-        else:
-            return False, "Invalid TOTP Generated"
+        return False, "Invalid TOTP Generated"
     except Exception as e:
         return False, f"TOTP Error: {str(e)}"
 
 
 def calculate_mstock_charges(buy_val, sell_val):
-    """m.Stock ₹5/order Intraday Equity Charges & Taxes"""
     turnover = buy_val + sell_val
-    brokerage = 10.0  # ₹5 Buy + ₹5 Sell
+    brokerage = 10.0
     stt = round(sell_val * 0.00025)
     exchange_txn = turnover * 0.0000322
     sebi_charges = turnover * 0.000001
@@ -95,39 +96,73 @@ def calculate_mstock_charges(buy_val, sell_val):
 
 
 def get_stock_data(symbol):
-    """Fetch 5-Min Intraday & Previous Day High/Low (PDH/PDL)"""
-    ticker = f"{symbol}.NS"
+    """Fetch 5-Min Intraday & PDH/PDL directly via Yahoo Chart JSON API"""
+    url = f"https://yahoo.com{symbol}.NS?interval=5m&range=5d"
     try:
-        df = yf.download(ticker, period="5d", interval="5m", progress=False)
-        if df is None or df.empty or len(df) < 30:
+        resp = requests.get(url, headers=HEADERS, timeout=10)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        result = data.get("chart", {}).get("result", [])
+        if not result:
             return None
 
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
+        timestamps = result[0].get("timestamp", [])
+        quote = result[0].get("indicators", {}).get("quote", [{}])[0]
+        opens = quote.get("open", [])
+        highs = quote.get("high", [])
+        lows = quote.get("low", [])
+        closes = quote.get("close", [])
+        volumes = quote.get("volume", [])
 
-        df.index = df.index.tz_convert(IST)
+        if not timestamps or len(timestamps) < 30:
+            return None
+
+        candles = []
+        ema10 = None
+        k = 2.0 / 11.0
+
+        for i in range(len(timestamps)):
+            o, h, l, c, v = opens[i], highs[i], lows[i], closes[i], volumes[i]
+            if o is None or h is None or l is None or c is None:
+                continue
+            v = 0 if v is None else v
+            dt = datetime.datetime.fromtimestamp(timestamps[i], tz=IST)
+            if ema10 is None:
+                ema10 = float(c)
+            else:
+                ema10 = (float(c) * k) + (ema10 * (1.0 - k))
+
+            candles.append({
+                "date": dt.date(),
+                "open": float(o),
+                "high": float(h),
+                "low": float(l),
+                "close": float(c),
+                "volume": float(v),
+                "ema10": ema10
+            })
+
+        if not candles:
+            return None
+
         today_date = now_ist().date()
+        today_candles = [c for c in candles if c["date"] == today_date]
+        prev_candles = [c for c in candles if c["date"] < today_date]
 
-        today_df = df[df.index.date == today_date].copy()
-        prev_df = df[df.index.date < today_date].copy()
-
-        if today_df.empty or prev_df.empty:
+        if not today_candles or not prev_candles:
             return None
 
-        last_prev_date = prev_df.index.date[-1]
-        last_day_df = prev_df[prev_df.index.date == last_prev_date]
+        last_prev_date = prev_candles[-1]["date"]
+        last_day_candles = [c for c in prev_candles if c["date"] == last_prev_date]
 
-        pdh = float(last_day_df["High"].max())
-        pdl = float(last_day_df["Low"].min())
-
-        # Calculate 10 EMA on 5-Min Close
-        df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
-        today_df = df[df.index.date == today_date].copy()
+        pdh = max(c["high"] for c in last_day_candles)
+        pdl = min(c["low"] for c in last_day_candles)
 
         return {
             "pdh": pdh,
             "pdl": pdl,
-            "today_df": today_df
+            "today_candles": today_candles
         }
     except Exception as e:
         print(f"Data error for {symbol}: {e}")
@@ -135,118 +170,98 @@ def get_stock_data(symbol):
 
 
 def evaluate_setups(symbol, data):
-    """Evaluate Strict Master Rules 5.0: Strategy A, Strategy B & Downfall Filter"""
-    today_df = data["today_df"]
+    today_candles = data["today_candles"]
     pdh = data["pdh"]
     pdl = data["pdl"]
 
-    # Skip first 3 candles (09:15, 09:20, 09:25) -> Need at least 5 completed candles
-    if len(today_df) < 5:
+    # Skip first 3 candles (09:15-09:30) + exclude running candle
+    if len(today_candles) < 5:
         return None
 
-    # Use only completed candles (exclude current forming candle at -1)
-    completed = today_df.iloc[:-1]
+    completed = today_candles[:-1]
     if len(completed) < 4:
         return None
 
-    c_prev = completed.iloc[-1]   # Last closed candle (Signal/Inside Bar)
-    c_mother = completed.iloc[-2] # Candle before signal (Mother candle for Strategy B)
+    c_prev = completed[-1]
+    c_mother = completed[-2]
 
-    c_open = float(c_prev["Open"])
-    c_high = float(c_prev["High"])
-    c_low = float(c_prev["Low"])
-    c_close = float(c_prev["Close"])
-    c_vol = float(c_prev["Volume"])
-    c_ema10 = float(c_prev["EMA10"])
+    c_open = c_prev["open"]
+    c_high = c_prev["high"]
+    c_low = c_prev["low"]
+    c_close = c_prev["close"]
+    c_vol = c_prev["volume"]
+    c_ema10 = c_prev["ema10"]
 
-    m_open = float(c_mother["Open"])
-    m_high = float(c_mother["High"])
-    m_low = float(c_mother["Low"])
-    m_close = float(c_mother["Close"])
+    m_open = c_mother["open"]
+    m_high = c_mother["high"]
+    m_low = c_mother["low"]
+    m_close = c_mother["close"]
 
-    # Mandatory Range Filter: Ignore stocks trading inside PDH and PDL
+    # Mandatory Range Filter: Ignore stocks inside PDH and PDL
     if pdl <= c_close <= pdh:
         return None
 
-    # Day's Lowest Volume check (after 09:30 AM candles)
-    valid_session = completed.iloc[3:]
-    if valid_session.empty:
+    valid_session = completed[3:]
+    if not valid_session:
         return None
-    min_day_vol = float(valid_session["Volume"].min())
+    min_day_vol = min(c["volume"] for c in valid_session)
 
-    # ------------------------------------------------------------------
     # BUY SETUPS (Strictly Above PDH)
-    # ------------------------------------------------------------------
     if c_close > pdh:
-        # Strategy A (Buy): Red Candle with Day's Lowest Volume above PDH
         is_red = c_close < c_open
         if is_red and c_vol <= min_day_vol and c_low > pdh:
-            trigger = round(c_high + 0.05, 2)
-            sl = round(c_low - 0.05, 2)
             return {
                 "symbol": symbol,
                 "side": "BUY",
                 "setup": "Strategy A (Low Volume Red Candle > PDH)",
-                "trigger": trigger,
-                "sl": sl,
+                "trigger": round(c_high + 0.05, 2),
+                "sl": round(c_low - 0.05, 2),
                 "pdh": round(pdh, 2),
                 "pdl": round(pdl, 2)
             }
 
-        # Strategy B (Buy - Vande Bharat): Green Mother > PDH + Red Inside Bar
         m_green = m_close > m_open
         c_red = c_close < c_open
         is_inside = (c_high <= m_high) and (c_low >= m_low)
         if m_green and c_red and is_inside and m_low > pdh:
-            trigger = round(m_high + 0.05, 2)
-            sl = round(c_low - 0.05, 2)
             return {
                 "symbol": symbol,
                 "side": "BUY",
                 "setup": "Strategy B (Vande Bharat Inside Bar > PDH)",
-                "trigger": trigger,
-                "sl": sl,
+                "trigger": round(m_high + 0.05, 2),
+                "sl": round(c_low - 0.05, 2),
                 "pdh": round(pdh, 2),
                 "pdl": round(pdl, 2)
             }
 
-    # ------------------------------------------------------------------
     # SELL SETUPS (Strictly Below PDL)
-    # ------------------------------------------------------------------
     if c_close < pdl:
-        # Ultra-Strict Downfall Filter check
         downfall_ok = (c_open >= c_high * 0.998) and (c_close < pdl) and (c_close < c_ema10)
 
-        # Strategy A (Sell): Green Candle with Day's Lowest Volume below PDL
         is_green = c_close > c_open
         if is_green and c_vol <= min_day_vol and c_high < pdl:
-            trigger = round(c_low - 0.05, 2)
-            sl = round(c_high + 0.05, 2)
             tag = " + Downfall Filter" if downfall_ok else ""
             return {
                 "symbol": symbol,
                 "side": "SELL",
                 "setup": f"Strategy A (Low Volume Green Candle < PDL{tag})",
-                "trigger": trigger,
-                "sl": sl,
+                "trigger": round(c_low - 0.05, 2),
+                "sl": round(c_high + 0.05, 2),
                 "pdh": round(pdh, 2),
                 "pdl": round(pdl, 2)
             }
 
-        # Strategy B (Sell - Vande Bharat): Red Mother < PDL + Green Inside Bar
         m_red = m_close < m_open
         c_green = c_close > c_open
         is_inside = (c_high <= m_high) and (c_low >= m_low)
         if m_red and c_green and is_inside and m_high < pdl:
-            trigger = round(m_low - 0.05, 2)
-            sl = round(c_high + 0.05, 2)
             tag = " + Downfall Filter" if downfall_ok else ""
             return {
                 "symbol": symbol,
                 "side": "SELL",
                 "setup": f"Strategy B (Vande Bharat Inside Bar < PDL{tag})",
-                "trigger": trigger,
-                "sl": sl,
+                "trigger": round(m_low - 0.05, 2),
+                "sl": round(c_high + 0.05, 2),
                 "pdh": round(pdh, 2),
                 "pdl": round(pdl, 2)
             }
@@ -255,7 +270,6 @@ def evaluate_setups(symbol, data):
 
 
 def calculate_order_params(signal):
-    """Calculate Qty, Limit Price (0.10% Gap) & 1:2 Target"""
     trigger = signal["trigger"]
     sl = signal["sl"]
     side = signal["side"]
@@ -271,7 +285,6 @@ def calculate_order_params(signal):
     if qty < 2:
         return None
 
-    # m.Stock Stop-Limit Gap: 0.10% (₹0.10 per ₹100)
     gap = round(trigger * 0.001, 2)
     if gap < 0.05:
         gap = 0.05
@@ -286,3 +299,13 @@ def calculate_order_params(signal):
     signal["qty"] = qty
     signal["limit_price"] = limit_price
     signal["target_1_2"] = target_1_2
+    return signal
+
+
+def monitor_active_trades():
+    global active_trades, completed_trades, stopped_symbols
+
+    for symbol in list(active_trades.keys()):
+        trade = active_trades[symbol]
+        data = get_stock_data(symbol)
+        if not data:
